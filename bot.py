@@ -46,6 +46,9 @@ _me = None
 # ───────────────────────── Tugmalar ─────────────────────────
 B_CODE, B_ALL, B_SEARCH, B_FAV, B_ADMIN = ("🔢 Kod orqali topish", "📚 Barcha animelar",
                                            "🔎 Qidiruv", "⭐ Sevimlilar", "🛠 Admin panel")
+B_RANDOM_USER, B_PROFILE, B_SPONSOR = "🎲 Tasodifiy anime", "👤 Profil", "🤝 Homiylik"
+A_SETTINGS = "⚙️ Bot sozlamalari"
+A_SPONSOR_SET, A_VIP_PRICE, A_CREDIT = "🤝 Homiy username", "💎 VIP narxi", "💰 Balans to'ldirish"
 A_ADD, A_EP, A_DEL = "➕ Anime qo'shish", "🎞 Qism qo'shish", "🗑 Anime o'chirish"
 A_FORCE, A_POSTCH = "📢 Majburiy kanallar", "📣 Post kanallar"
 A_POST, A_SCH = "📤 Post yuborish", "📅 Rejalashtirilgan postlar"
@@ -64,9 +67,10 @@ DESC_PRESETS = [
     "❤️ Hissiyotga boy, o'ylantiradigan va yuragingizga yetib boradigan hikoya. Qismlarni o'tkazib yubormang!",
 ]
 CANCEL, DONE = "❌ Bekor qilish", "✅ Tugatish"
-USER_BTNS = [B_CODE, B_ALL, B_SEARCH, B_FAV]
+USER_BTNS = [B_CODE, B_ALL, B_SEARCH, B_FAV, B_RANDOM_USER, B_PROFILE, B_SPONSOR]
 ADMIN_BTNS = [A_ANIME, A_POSTS, A_FORCE, A_POSTCH, A_STICK, A_CAST, A_ADMINS, A_STATS,
-              A_BACKUP, A_RESTORE, A_MEDIA, A_BACK]
+              A_BACKUP, A_RESTORE, A_MEDIA, A_SETTINGS, A_BACK]
+SETTINGS_BTNS = [A_SPONSOR_SET, A_VIP_PRICE, A_CREDIT, A_PANEL]
 ANIME_BTNS = [A_ADD, A_EP, A_EDIT, A_DEL, A_PANEL]
 POSTS_BTNS = [A_SCH, A_RANDOM, A_POST, A_PANEL]
 
@@ -108,6 +112,8 @@ def section_kb(state_name):
         return admin_anime_kb()
     if grp in ("PostNow", "Sch"):
         return admin_posts_kb()
+    if grp in ("SponsorSet", "VipPriceSet", "WalletCredit"):
+        return admin_settings_kb()
     return admin_kb()
 
 
@@ -116,6 +122,14 @@ def admin_posts_kb():
     for t in POSTS_BTNS:
         b.button(text=t)
     b.adjust(2, 1, 1)
+    return b.as_markup(resize_keyboard=True)
+
+
+def admin_settings_kb():
+    b = ReplyKeyboardBuilder()
+    for t in SETTINGS_BTNS:
+        b.button(text=t)
+    b.adjust(2, 2)
     return b.as_markup(resize_keyboard=True)
 
 
@@ -159,6 +173,8 @@ async def init_db():
     CREATE TABLE IF NOT EXISTS join_requests(user_id INTEGER, chat_id INTEGER, requested REAL,
         PRIMARY KEY(user_id, chat_id));
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE IF NOT EXISTS wallets(user_id INTEGER PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS vip_members(user_id INTEGER PRIMARY KEY, expires_at REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS media_export(anime_id INTEGER, kind TEXT, season_number INTEGER DEFAULT 1,
         number INTEGER, message_id INTEGER, PRIMARY KEY(anime_id, kind, season_number, number));
     CREATE TABLE IF NOT EXISTS media_import(anime_id INTEGER, kind TEXT, season_number INTEGER DEFAULT 1,
@@ -625,6 +641,15 @@ class Code(StatesGroup):
     c = State()
 class MediaCh(StatesGroup):
     wait = State()
+class SponsorSet(StatesGroup):
+    wait = State()
+class VipPriceSet(StatesGroup):
+    wait = State()
+class VipMonths(StatesGroup):
+    count = State()
+class WalletCredit(StatesGroup):
+    user_id = State()
+    amount = State()
 
 
 r_menu, r_media, r_admin, r_user = Router(), Router(), Router(), Router()
@@ -725,6 +750,197 @@ async def b_fav(m: Message, state: FSMContext):
     await state.clear()
     t, kb = await list_view("fav", 0, m.from_user.id)
     await m.answer(t, reply_markup=kb)
+
+
+async def wallet_balance(uid):
+    return int(await scalar("SELECT balance FROM wallets WHERE user_id=?", (uid,)) or 0)
+
+
+async def vip_expiry(uid):
+    row = await one("SELECT expires_at FROM vip_members WHERE user_id=?", (uid,))
+    return float(row["expires_at"]) if row else 0.0
+
+
+@r_menu.message(F.text == B_RANDOM_USER)
+async def random_anime_menu(m: Message, state: FSMContext):
+    await state.clear()
+    row = await one("SELECT id FROM anime ORDER BY RANDOM() LIMIT 1")
+    if not row:
+        return await m.answer("Hozircha bazada anime yo'q.")
+    await send_anime(m.chat.id, int(row["id"]), m.from_user.id)
+
+
+@r_menu.message(F.text == B_PROFILE)
+async def profile_menu(m: Message, state: FSMContext):
+    await state.clear()
+    uid = m.from_user.id
+    favs = int(await scalar("SELECT COUNT(*) FROM favorites WHERE user_id=?", (uid,)) or 0)
+    balance = await wallet_balance(uid)
+    expiry = await vip_expiry(uid)
+    vip_text = (datetime.fromtimestamp(expiry, TZ).strftime("%d.%m.%Y %H:%M")
+                if expiry > time.time() else "Faol emas")
+    kb = InlineKeyboardBuilder()
+    kb.button(text="💎 VIP sotib olish", callback_data="vip:buy")
+    kb.adjust(1)
+    await m.answer(
+        f"👤 <b>Profil</b>\n\n🆔 ID: <code>{uid}</code>\n"
+        f"⭐ Sevimli animelar: <b>{favs}</b> ta\n"
+        f"💰 Balans: <b>{balance:,}</b> so'm\n"
+        f"💎 VIP: <b>{e(vip_text)}</b>",
+        reply_markup=kb.as_markup())
+
+
+@r_user.callback_query(F.data == "vip:buy")
+async def buy_vip(c: CallbackQuery, state: FSMContext):
+    monthly_price = max(0, int(await get_setting("vip_price", "10000") or "10000"))
+    if monthly_price <= 0:
+        return await c.answer("VIP hozircha sotuvda emas.", show_alert=True)
+    await state.set_state(VipMonths.count)
+    await c.answer()
+    await c.message.edit_text(
+        f"💎 <b>VIP muddatini kiriting</b>\n"
+        f"1 oylik narx: <b>{monthly_price:,} so'm</b>\n\n"
+        "Necha oyga VIP olmoqchisiz? Istalgan butun oy sonini yuboring.\n"
+        "Masalan: <code>5</code>, <code>8</code> yoki <code>12</code>.")
+
+
+@r_user.message(VipMonths.count, F.text)
+async def buy_vip_months(m: Message, state: FSMContext):
+    raw = m.text.strip()
+    if not raw.isdigit():
+        return await m.answer("Iltimos, oy sonini faqat raqam bilan yuboring. Masalan: 6")
+    months = int(raw)
+    if not 1 <= months <= 1200:
+        return await m.answer("Oy soni 1 dan 1200 gacha bo'lishi kerak. Qayta kiriting:")
+
+    uid = m.from_user.id
+    monthly_price = max(0, int(await get_setting("vip_price", "10000") or "10000"))
+    total_price = monthly_price * months
+    if total_price <= 0:
+        await state.clear()
+        return await m.answer("VIP hozircha sotuvda emas.")
+
+    now = time.time()
+    current_expiry = await vip_expiry(uid)
+    new_expiry = max(now, current_expiry) + months * 30 * 24 * 60 * 60
+
+    # Balansdan yechish va VIP muddatini yangilash bitta tranzaksiyada bajariladi.
+    try:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute(
+            "UPDATE wallets SET balance=balance-? WHERE user_id=? AND balance>=?",
+            (total_price, uid, total_price))
+        if cur.rowcount == 0:
+            await db.rollback()
+            await state.clear()
+            return await m.answer(
+                f"Balansingiz yetarli emas. {months} oylik VIP narxi: {total_price:,} so'm.")
+        await db.execute(
+            "INSERT INTO vip_members(user_id,expires_at) VALUES(?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET expires_at=excluded.expires_at",
+            (uid, new_expiry))
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        logging.exception("VIP purchase failed")
+        await state.clear()
+        return await m.answer("❌ VIP xaridida xatolik yuz berdi. Keyinroq urinib ko'ring.")
+
+    await state.clear()
+    await m.answer(
+        f"💎 <b>VIP faollashtirildi!</b>\n"
+        f"📅 Muddat: <b>{months} oy</b>\n"
+        f"💰 To'lov: <b>{total_price:,} so'm</b>\n"
+        f"Amal qilish muddati: "
+        f"<b>{datetime.fromtimestamp(new_expiry, TZ).strftime('%d.%m.%Y %H:%M')}</b>")
+
+
+@r_menu.message(F.text == B_SPONSOR)
+async def sponsor_menu(m: Message, state: FSMContext):
+    await state.clear()
+    username = (await get_setting("sponsor_username", "")).strip().lstrip("@")
+    if not username:
+        return await m.answer("🤝 Hozircha homiy belgilanmagan.")
+    await m.answer(f"🤝 <b>Homiyimiz:</b> @{e(username)}")
+
+
+@r_menu.message(F.text == A_SETTINGS, IsAdmin())
+async def admin_settings_menu(m: Message, state: FSMContext):
+    await state.clear()
+    await m.answer("⚙️ <b>Bot sozlamalari</b>\nKerakli bo'limni tanlang:",
+                   reply_markup=admin_settings_kb())
+
+
+@r_menu.message(F.text == A_SPONSOR_SET, IsAdmin())
+async def sponsor_set_start(m: Message, state: FSMContext):
+    await state.set_state(SponsorSet.wait)
+    current = await get_setting("sponsor_username", "")
+    await m.answer(f"Homiy Telegram username'ini yuboring (masalan: @username).\n"
+                   f"Joriy: {e(current) or 'Belgilanmagan'}", reply_markup=cancel_kb())
+
+
+@r_admin.message(SponsorSet.wait, F.text)
+async def sponsor_set_save(m: Message, state: FSMContext):
+    value = m.text.strip().replace("https://t.me/", "").replace("http://t.me/", "").strip("@/")
+    if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", value):
+        return await m.answer("Username noto'g'ri. Masalan: @my_channel")
+    await set_setting("sponsor_username", value)
+    await state.clear()
+    await m.answer(f"✅ Homiy yangilandi: @{e(value)}", reply_markup=admin_settings_kb())
+
+
+@r_menu.message(F.text == A_VIP_PRICE, IsAdmin())
+async def vip_price_start(m: Message, state: FSMContext):
+    await state.set_state(VipPriceSet.wait)
+    current = await get_setting("vip_price", "10000")
+    await m.answer(f"VIP 1 oylik narxini so'mda yuboring. Joriy narx: {e(current)}",
+                   reply_markup=cancel_kb())
+
+
+@r_admin.message(VipPriceSet.wait, F.text)
+async def vip_price_save(m: Message, state: FSMContext):
+    raw = m.text.replace(" ", "").replace(",", "")
+    if not raw.isdigit():
+        return await m.answer("Faqat 0 yoki undan katta butun son yuboring.")
+    await set_setting("vip_price", int(raw))
+    await state.clear()
+    await m.answer(f"✅ VIP narxi {int(raw):,} so'm qilib belgilandi.",
+                   reply_markup=admin_settings_kb())
+
+
+@r_menu.message(F.text == A_CREDIT, IsAdmin())
+async def wallet_credit_start(m: Message, state: FSMContext):
+    await state.set_state(WalletCredit.user_id)
+    await m.answer("Balans to'ldiriladigan foydalanuvchining Telegram ID raqamini yuboring:",
+                   reply_markup=cancel_kb())
+
+
+@r_admin.message(WalletCredit.user_id, F.text)
+async def wallet_credit_user(m: Message, state: FSMContext):
+    if not m.text.isdigit():
+        return await m.answer("ID faqat raqamlardan iborat bo'lishi kerak.")
+    await state.update_data(target_uid=int(m.text))
+    await state.set_state(WalletCredit.amount)
+    await m.answer("Qo'shiladigan summani so'mda yuboring:")
+
+
+@r_admin.message(WalletCredit.amount, F.text)
+async def wallet_credit_amount(m: Message, state: FSMContext):
+    raw = m.text.replace(" ", "").replace(",", "")
+    if not raw.isdigit() or int(raw) <= 0:
+        return await m.answer("Summa 0 dan katta butun son bo'lishi kerak.")
+    data = await state.get_data()
+    uid, amount = int(data["target_uid"]), int(raw)
+    await run("INSERT INTO wallets(user_id,balance) VALUES(?,?) "
+              "ON CONFLICT(user_id) DO UPDATE SET balance=balance+excluded.balance",
+              (uid, amount))
+    await state.clear()
+    await m.answer(f"✅ <code>{uid}</code> foydalanuvchi balansiga {amount:,} so'm qo'shildi.",
+                   reply_markup=admin_settings_kb())
+    try:
+        await bot.send_message(uid, f"💰 Hisobingizga {amount:,} so'm qo'shildi.")
+    except Exception:
+        pass
 
 
 @r_menu.message(F.text.in_({B_ADMIN}), IsAdmin())
