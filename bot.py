@@ -50,7 +50,7 @@ B_RANDOM_USER, B_PROFILE, B_SPONSOR = "🎲 Tasodifiy anime", "👤 Profil", "�
 B_VIP, B_PROFILE_SPONSOR = "💎 VIP", "👤 Profil / 🤝 Homiylik"
 A_SETTINGS = "⚙️ Bot sozlamalari"
 A_SPONSOR_SET, A_VIP_PRICE, A_CREDIT = "🤝 Homiy username", "💎 VIP narxi", "💰 Balans to'ldirish"
-A_CARD, A_PAYMENTS = "💳 To'lov kartasi", "🧾 To'lovlar"
+A_CARD, A_PAYMENTS, A_VIPCH = "💳 To'lov kartasi", "🧾 To'lovlar", "💎 VIP kanallari"
 A_CHANNELS, A_TOOLS = "📡 Kanallar", "🧰 Boshqa sozlamalar"
 A_ADD, A_EP, A_DEL = "➕ Anime qo'shish", "🎞 Qism qo'shish", "🗑 Anime o'chirish"
 A_FORCE, A_POSTCH = "📢 Majburiy kanallar", "📣 Post kanallar"
@@ -75,7 +75,7 @@ ADMIN_BTNS = [A_ANIME, A_POSTS, A_CHANNELS, A_PAYMENTS, A_STATS, A_TOOLS, A_SETT
 SETTINGS_BTNS = [A_SPONSOR_SET, A_VIP_PRICE, A_CARD, A_CREDIT, A_PANEL]
 ANIME_BTNS = [A_ADD, A_EP, A_EDIT, A_DEL, A_PANEL]
 POSTS_BTNS = [A_SCH, A_RANDOM, A_POST, A_PANEL]
-CHANNEL_BTNS = [A_FORCE, A_POSTCH, A_PANEL]
+CHANNEL_BTNS = [A_FORCE, A_POSTCH, A_VIPCH, A_PANEL]
 TOOLS_BTNS = [A_STICK, A_CAST, A_ADMINS, A_BACKUP, A_RESTORE, A_MEDIA, A_PANEL]
 
 
@@ -550,6 +550,7 @@ def sub_kb(missing):
     for c in missing:
         if c["link"]:
             b.row(InlineKeyboardButton(text=f"📢 {c['title']}", url=c["link"]))
+    b.row(InlineKeyboardButton(text="💎 VIP tariflari", callback_data="vip:buy"))
     b.row(InlineKeyboardButton(text="✅ Tekshirish", callback_data="check_sub"))
     return b.as_markup()
 
@@ -623,6 +624,9 @@ class SubMW(BaseMiddleware):
             (user.id, user.full_name, user.username, now, now))
         await db.commit()
         if await is_admin(user.id):
+            return await handler(event, data)
+        # Amaldagi VIP foydalanuvchilar majburiy kanallarga obuna tekshiruvidan ozod.
+        if await vip_expiry(user.id) > time.time():
             return await handler(event, data)
         if isinstance(event, CallbackQuery) and event.data == "check_sub":
             return await handler(event, data)
@@ -812,7 +816,10 @@ async def vip_menu_button(m: Message, state: FSMContext):
     kb = InlineKeyboardBuilder()
     kb.button(text="💎 VIP tariflari", callback_data="vip:buy")
     kb.adjust(1)
-    await m.answer("💎 <b>VIP bo'limi</b>\nVIP tariflarini ko'rish uchun tugmani bosing.", reply_markup=kb.as_markup())
+    channels = await fetch("SELECT title,link FROM channels WHERE kind='vip'")
+    channel_text = "\n".join(f"• {e(ch['title'])}: {e(ch['link'] or 'havola yo‘q')}" for ch in channels)
+    await m.answer("💎 <b>VIP bo'limi</b>\n" + (channel_text + "\n\n" if channel_text else "") +
+                   "VIP tariflarini ko'rish uchun tugmani bosing.", reply_markup=kb.as_markup())
 
 
 @r_menu.message(F.text.in_({B_PROFILE, B_PROFILE_SPONSOR}))
@@ -842,6 +849,27 @@ def vip_tariffs_kb():
     for months in (1, 3, 6, 12):
         b.button(text=f"{months} oy", callback_data=f"vipmonths:{months}")
     b.adjust(2)
+    return b.as_markup()
+
+
+async def vip_channels_missing(uid):
+    missing = []
+    for channel in await fetch("SELECT * FROM channels WHERE kind='vip'"):
+        try:
+            member = await bot.get_chat_member(channel["chat_id"], uid)
+            if member.status in ("left", "kicked"):
+                missing.append(channel)
+        except Exception:
+            missing.append(channel)
+    return missing
+
+
+def vip_channels_kb(channels):
+    b = InlineKeyboardBuilder()
+    for channel in channels:
+        if channel["link"]:
+            b.row(InlineKeyboardButton(text=f"📢 {channel['title']}", url=channel["link"]))
+    b.row(InlineKeyboardButton(text="✅ Tekshirish", callback_data="vip_check"))
     return b.as_markup()
 
 
@@ -886,6 +914,12 @@ async def buy_vip(c: CallbackQuery, state: FSMContext):
         f"6 oy: <b>{monthly_price*6:,} so'm</b>\n"
         f"12 oy: <b>{monthly_price*12:,} so'm</b>\n\nKerakli tarifni tanlang:",
         reply_markup=vip_tariffs_kb())
+
+
+@r_user.callback_query(F.data == "vip_check")
+async def vip_check(c: CallbackQuery, state: FSMContext):
+    await c.answer("Obuna tasdiqlandi!")
+    await c.message.answer("💎 VIP tarifini tanlang:", reply_markup=vip_tariffs_kb())
 
 
 @r_user.callback_query(F.data.startswith("vipmonths:"))
@@ -1271,10 +1305,10 @@ async def admin_tools_menu(m: Message, state: FSMContext):
     await m.answer("🧰 <b>Boshqa sozlamalar</b>", reply_markup=admin_tools_kb())
 
 
-@r_menu.message(F.text.in_({A_FORCE, A_POSTCH}), IsAdmin())
+@r_menu.message(F.text.in_({A_FORCE, A_POSTCH, A_VIPCH}), IsAdmin())
 async def a_channels(m: Message, state: FSMContext):
     await state.clear()
-    kind = "force" if m.text == A_FORCE else "post"
+    kind = "force" if m.text == A_FORCE else ("post" if m.text == A_POSTCH else "vip")
     t, kb = await channels_view(kind)
     await m.answer(t, reply_markup=kb)
 
@@ -2483,6 +2517,15 @@ async def start(m: Message, state: FSMContext):
     await state.clear()
     adm = await is_admin(m.from_user.id)
     await rand_sticker(m.chat.id)
+    vip_channels = await fetch("SELECT * FROM channels WHERE kind='vip'")
+    if vip_channels:
+        b = InlineKeyboardBuilder()
+        for ch in vip_channels:
+            if ch["link"]:
+                b.row(InlineKeyboardButton(text=f"💎 {ch['title']}", url=ch["link"]))
+        b.row(InlineKeyboardButton(text="💎 VIP tariflari", callback_data="vip:buy"))
+        await m.answer("💎 <b>VIP majburiy kanallar</b>\nVIP xarid qilish uchun quyidagi kanallarga obuna bo'ling:",
+                       reply_markup=b.as_markup())
     await m.answer(f"👋 Salom, <b>{e(m.from_user.first_name)}</b>!\n"
                    "🎌 Anime botiga xush kelibsiz. Quyidagi menyudan tanlang:",
                    reply_markup=main_kb(adm))
