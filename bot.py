@@ -47,8 +47,11 @@ _me = None
 B_CODE, B_ALL, B_SEARCH, B_FAV, B_ADMIN = ("🔢 Kod orqali topish", "📚 Barcha animelar",
                                            "🔎 Qidiruv", "⭐ Sevimlilar", "🛠 Admin panel")
 B_RANDOM_USER, B_PROFILE, B_SPONSOR = "🎲 Tasodifiy anime", "👤 Profil", "🤝 Homiylik"
+B_VIP, B_PROFILE_SPONSOR = "💎 VIP", "👤 Profil / 🤝 Homiylik"
 A_SETTINGS = "⚙️ Bot sozlamalari"
 A_SPONSOR_SET, A_VIP_PRICE, A_CREDIT = "🤝 Homiy username", "💎 VIP narxi", "💰 Balans to'ldirish"
+A_CARD, A_PAYMENTS = "💳 To'lov kartasi", "🧾 To'lovlar"
+A_CHANNELS, A_TOOLS = "📡 Kanallar", "🧰 Boshqa sozlamalar"
 A_ADD, A_EP, A_DEL = "➕ Anime qo'shish", "🎞 Qism qo'shish", "🗑 Anime o'chirish"
 A_FORCE, A_POSTCH = "📢 Majburiy kanallar", "📣 Post kanallar"
 A_POST, A_SCH = "📤 Post yuborish", "📅 Rejalashtirilgan postlar"
@@ -67,12 +70,13 @@ DESC_PRESETS = [
     "❤️ Hissiyotga boy, o'ylantiradigan va yuragingizga yetib boradigan hikoya. Qismlarni o'tkazib yubormang!",
 ]
 CANCEL, DONE = "❌ Bekor qilish", "✅ Tugatish"
-USER_BTNS = [B_CODE, B_ALL, B_SEARCH, B_FAV, B_RANDOM_USER, B_PROFILE, B_SPONSOR]
-ADMIN_BTNS = [A_ANIME, A_POSTS, A_FORCE, A_POSTCH, A_STICK, A_CAST, A_ADMINS, A_STATS,
-              A_BACKUP, A_RESTORE, A_MEDIA, A_SETTINGS, A_BACK]
-SETTINGS_BTNS = [A_SPONSOR_SET, A_VIP_PRICE, A_CREDIT, A_PANEL]
+USER_BTNS = [B_CODE, B_ALL, B_SEARCH, B_FAV, B_RANDOM_USER, B_VIP, B_PROFILE_SPONSOR]
+ADMIN_BTNS = [A_ANIME, A_POSTS, A_CHANNELS, A_PAYMENTS, A_STATS, A_TOOLS, A_SETTINGS, A_BACK]
+SETTINGS_BTNS = [A_SPONSOR_SET, A_VIP_PRICE, A_CARD, A_CREDIT, A_PANEL]
 ANIME_BTNS = [A_ADD, A_EP, A_EDIT, A_DEL, A_PANEL]
 POSTS_BTNS = [A_SCH, A_RANDOM, A_POST, A_PANEL]
+CHANNEL_BTNS = [A_FORCE, A_POSTCH, A_PANEL]
+TOOLS_BTNS = [A_STICK, A_CAST, A_ADMINS, A_BACKUP, A_RESTORE, A_MEDIA, A_PANEL]
 
 
 def e(t):
@@ -85,7 +89,7 @@ def main_kb(admin=False):
         b.button(text=t)
     if admin:
         b.button(text=B_ADMIN)
-    b.adjust(2)
+    b.adjust(2, 2, 2, 1)
     return b.as_markup(resize_keyboard=True)
 
 
@@ -112,8 +116,10 @@ def section_kb(state_name):
         return admin_anime_kb()
     if grp in ("PostNow", "Sch"):
         return admin_posts_kb()
-    if grp in ("SponsorSet", "VipPriceSet", "WalletCredit"):
+    if grp in ("SponsorSet", "VipPriceSet", "WalletCredit", "CardSet"):
         return admin_settings_kb()
+    if grp == "ChanAdd":
+        return admin_channels_kb()
     return admin_kb()
 
 
@@ -122,6 +128,22 @@ def admin_posts_kb():
     for t in POSTS_BTNS:
         b.button(text=t)
     b.adjust(2, 1, 1)
+    return b.as_markup(resize_keyboard=True)
+
+
+def admin_channels_kb():
+    b = ReplyKeyboardBuilder()
+    for t in CHANNEL_BTNS:
+        b.button(text=t)
+    b.adjust(2, 1, 1)
+    return b.as_markup(resize_keyboard=True)
+
+
+def admin_tools_kb():
+    b = ReplyKeyboardBuilder()
+    for t in TOOLS_BTNS:
+        b.button(text=t)
+    b.adjust(2, 2, 2, 1)
     return b.as_markup(resize_keyboard=True)
 
 
@@ -175,6 +197,13 @@ async def init_db():
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS wallets(user_id INTEGER PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS vip_members(user_id INTEGER PRIMARY KEY, expires_at REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS payments(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+        amount INTEGER NOT NULL, months INTEGER NOT NULL DEFAULT 0,
+        receipt_file_id TEXT NOT NULL, receipt_type TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending', decision TEXT DEFAULT '',
+        created REAL NOT NULL, decided REAL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS media_export(anime_id INTEGER, kind TEXT, season_number INTEGER DEFAULT 1,
         number INTEGER, message_id INTEGER, PRIMARY KEY(anime_id, kind, season_number, number));
     CREATE TABLE IF NOT EXISTS media_import(anime_id INTEGER, kind TEXT, season_number INTEGER DEFAULT 1,
@@ -647,6 +676,11 @@ class VipPriceSet(StatesGroup):
     wait = State()
 class VipMonths(StatesGroup):
     count = State()
+class PaymentReceipt(StatesGroup):
+    amount = State()
+    receipt = State()
+class CardSet(StatesGroup):
+    wait = State()
 class WalletCredit(StatesGroup):
     user_id = State()
     amount = State()
@@ -708,7 +742,7 @@ async def restore_db(m:Message,state:FSMContext):
 
 
 # ───────────────────────── Menyu tugmalari (holatni bekor qiladi) ─────────────────────────
-@r_menu.message(F.text.in_({CANCEL, DONE, A_BACK}))
+@r_menu.message(F.text.in_({CANCEL, DONE, A_BACK, A_PANEL}))
 async def cancel(m: Message, state: FSMContext):
     if m.text == DONE:
         await flush_eps(m.from_user.id, m.chat.id)
@@ -719,6 +753,8 @@ async def cancel(m: Message, state: FSMContext):
     adm = await is_admin(m.from_user.id)
     if m.text == A_BACK or not adm:
         await m.answer("🏠 Asosiy menyu", reply_markup=main_kb(adm))
+    elif m.text == A_PANEL:
+        await m.answer("🛠 Admin panel", reply_markup=admin_kb())
     else:
         await m.answer("✅ Bajarildi." if m.text == DONE else "❌ Bekor qilindi.",
                        reply_markup=section_kb(prev_state))
@@ -770,7 +806,16 @@ async def random_anime_menu(m: Message, state: FSMContext):
     await send_anime(m.chat.id, int(row["id"]), m.from_user.id)
 
 
-@r_menu.message(F.text == B_PROFILE)
+@r_menu.message(F.text == B_VIP)
+async def vip_menu_button(m: Message, state: FSMContext):
+    await state.clear()
+    kb = InlineKeyboardBuilder()
+    kb.button(text="💎 VIP tariflari", callback_data="vip:buy")
+    kb.adjust(1)
+    await m.answer("💎 <b>VIP bo'limi</b>\nVIP tariflarini ko'rish uchun tugmani bosing.", reply_markup=kb.as_markup())
+
+
+@r_menu.message(F.text.in_({B_PROFILE, B_PROFILE_SPONSOR}))
 async def profile_menu(m: Message, state: FSMContext):
     await state.clear()
     uid = m.from_user.id
@@ -780,14 +825,52 @@ async def profile_menu(m: Message, state: FSMContext):
     vip_text = (datetime.fromtimestamp(expiry, TZ).strftime("%d.%m.%Y %H:%M")
                 if expiry > time.time() else "Faol emas")
     kb = InlineKeyboardBuilder()
-    kb.button(text="💎 VIP sotib olish", callback_data="vip:buy")
+    kb.button(text="💎 VIP tariflari", callback_data="vip:buy")
+    kb.button(text="💰 Hisobni to'ldirish", callback_data="wallet:topup")
     kb.adjust(1)
     await m.answer(
         f"👤 <b>Profil</b>\n\n🆔 ID: <code>{uid}</code>\n"
         f"⭐ Sevimli animelar: <b>{favs}</b> ta\n"
         f"💰 Balans: <b>{balance:,}</b> so'm\n"
-        f"💎 VIP: <b>{e(vip_text)}</b>",
+        f"💎 VIP: <b>{e(vip_text)}</b>\n"
+        f"🤝 Homiy: <b>@{e((await get_setting('sponsor_username', '')).strip().lstrip('@') or 'Belgilanmagan')}</b>",
         reply_markup=kb.as_markup())
+
+
+def vip_tariffs_kb():
+    b = InlineKeyboardBuilder()
+    for months in (1, 3, 6, 12):
+        b.button(text=f"{months} oy", callback_data=f"vipmonths:{months}")
+    b.adjust(2)
+    return b.as_markup()
+
+
+@r_user.callback_query(F.data == "wallet:topup")
+async def wallet_topup_start(c: CallbackQuery, state: FSMContext):
+    card = (await get_setting("payment_card", "")).strip()
+    if not card:
+        return await c.answer("Admin hali to'lov kartasini sozlamagan.", show_alert=True)
+    await state.set_state(PaymentReceipt.amount)
+    await c.answer()
+    await c.message.answer("💰 Hisobingizga qancha pul kiritmoqchisiz? Summani so'mda yuboring:",
+                           reply_markup=cancel_kb())
+
+
+@r_user.message(PaymentReceipt.amount, F.text)
+async def wallet_topup_amount(m: Message, state: FSMContext):
+    raw = m.text.replace(" ", "").replace(",", "")
+    if not raw.isdigit() or int(raw) < 1000:
+        return await m.answer("Summani kamida 1 000 so'm qilib, faqat raqamda yuboring:")
+    card = (await get_setting("payment_card", "")).strip()
+    if not card:
+        await state.clear()
+        return await m.answer("To'lov kartasi hali sozlanmagan.")
+    await state.update_data(pay_amount=int(raw), pay_months=0)
+    await state.set_state(PaymentReceipt.receipt)
+    await m.answer(
+        f"💳 <b>To'lov ma'lumotlari</b>\nSumma: <b>{int(raw):,} so'm</b>\n"
+        f"Karta: <code>{e(card)}</code>\n\nTo'lovdan keyin chek rasmini yoki PDF yuboring.",
+        reply_markup=cancel_kb())
 
 
 @r_user.callback_query(F.data == "vip:buy")
@@ -795,64 +878,74 @@ async def buy_vip(c: CallbackQuery, state: FSMContext):
     monthly_price = max(0, int(await get_setting("vip_price", "10000") or "10000"))
     if monthly_price <= 0:
         return await c.answer("VIP hozircha sotuvda emas.", show_alert=True)
-    await state.set_state(VipMonths.count)
-    await c.answer()
-    await c.message.edit_text(
-        f"💎 <b>VIP muddatini kiriting</b>\n"
-        f"1 oylik narx: <b>{monthly_price:,} so'm</b>\n\n"
-        "Necha oyga VIP olmoqchisiz? Istalgan butun oy sonini yuboring.\n"
-        "Masalan: <code>5</code>, <code>8</code> yoki <code>12</code>.")
-
-
-@r_user.message(VipMonths.count, F.text)
-async def buy_vip_months(m: Message, state: FSMContext):
-    raw = m.text.strip()
-    if not raw.isdigit():
-        return await m.answer("Iltimos, oy sonini faqat raqam bilan yuboring. Masalan: 6")
-    months = int(raw)
-    if not 1 <= months <= 1200:
-        return await m.answer("Oy soni 1 dan 1200 gacha bo'lishi kerak. Qayta kiriting:")
-
-    uid = m.from_user.id
-    monthly_price = max(0, int(await get_setting("vip_price", "10000") or "10000"))
-    total_price = monthly_price * months
-    if total_price <= 0:
-        await state.clear()
-        return await m.answer("VIP hozircha sotuvda emas.")
-
-    now = time.time()
-    current_expiry = await vip_expiry(uid)
-    new_expiry = max(now, current_expiry) + months * 30 * 24 * 60 * 60
-
-    # Balansdan yechish va VIP muddatini yangilash bitta tranzaksiyada bajariladi.
-    try:
-        await db.execute("BEGIN IMMEDIATE")
-        cur = await db.execute(
-            "UPDATE wallets SET balance=balance-? WHERE user_id=? AND balance>=?",
-            (total_price, uid, total_price))
-        if cur.rowcount == 0:
-            await db.rollback()
-            await state.clear()
-            return await m.answer(
-                f"Balansingiz yetarli emas. {months} oylik VIP narxi: {total_price:,} so'm.")
-        await db.execute(
-            "INSERT INTO vip_members(user_id,expires_at) VALUES(?,?) "
-            "ON CONFLICT(user_id) DO UPDATE SET expires_at=excluded.expires_at",
-            (uid, new_expiry))
-        await db.commit()
-    except Exception:
-        await db.rollback()
-        logging.exception("VIP purchase failed")
-        await state.clear()
-        return await m.answer("❌ VIP xaridida xatolik yuz berdi. Keyinroq urinib ko'ring.")
-
     await state.clear()
-    await m.answer(
-        f"💎 <b>VIP faollashtirildi!</b>\n"
-        f"📅 Muddat: <b>{months} oy</b>\n"
-        f"💰 To'lov: <b>{total_price:,} so'm</b>\n"
-        f"Amal qilish muddati: "
-        f"<b>{datetime.fromtimestamp(new_expiry, TZ).strftime('%d.%m.%Y %H:%M')}</b>")
+    await c.answer()
+    await c.message.answer(
+        f"💎 <b>VIP tariflari</b>\n1 oy: <b>{monthly_price:,} so'm</b>\n"
+        f"3 oy: <b>{monthly_price*3:,} so'm</b>\n"
+        f"6 oy: <b>{monthly_price*6:,} so'm</b>\n"
+        f"12 oy: <b>{monthly_price*12:,} so'm</b>\n\nKerakli tarifni tanlang:",
+        reply_markup=vip_tariffs_kb())
+
+
+@r_user.callback_query(F.data.startswith("vipmonths:"))
+async def vip_month_choice(c: CallbackQuery, state: FSMContext):
+    months = int(c.data.split(":")[1])
+    if months not in (1, 3, 6, 12):
+        return await c.answer("Tarif topilmadi.", show_alert=True)
+    price = max(0, int(await get_setting("vip_price", "10000") or "10000")) * months
+    card = (await get_setting("payment_card", "")).strip()
+    if price <= 0 or not card:
+        return await c.answer("Admin hali VIP narxi yoki karta ma'lumotini sozlamagan.", show_alert=True)
+    await state.update_data(pay_months=months, pay_amount=price)
+    await state.set_state(PaymentReceipt.receipt)
+    await c.answer()
+    await c.message.answer(
+        f"💳 <b>To'lov ma'lumotlari</b>\nTarif: <b>{months} oy</b>\n"
+        f"Summa: <b>{price:,} so'm</b>\nKarta: <code>{e(card)}</code>\n\n"
+        "To'lovni amalga oshirgach, chek rasmini yoki PDF hujjatini shu chatga yuboring. "
+        "Chek admin tekshiruviga yuboriladi.", reply_markup=cancel_kb())
+
+
+@r_user.message(PaymentReceipt.receipt, F.photo | F.document)
+async def payment_receipt(m: Message, state: FSMContext):
+    data = await state.get_data()
+    if not data.get("pay_amount"):
+        await state.clear()
+        return await m.answer("To'lov so'rovi topilmadi. VIP menyusidan qayta boshlang.")
+    if m.document and not ((m.document.mime_type or "").startswith("image/") or
+                           m.document.mime_type == "application/pdf"):
+        return await m.answer("Chekni rasm yoki PDF ko'rinishida yuboring.")
+    fid = m.photo[-1].file_id if m.photo else m.document.file_id
+    ftype = "photo" if m.photo else "document"
+    pid = await run(
+        "INSERT INTO payments(user_id,amount,months,receipt_file_id,receipt_type,status,created) "
+        "VALUES(?,?,?,?,?,'pending',?)",
+        (m.from_user.id, int(data["pay_amount"]), int(data["pay_months"]), fid, ftype, time.time()))
+    await state.clear()
+    await m.answer(f"✅ Chek #{pid} adminga yuborildi. Holat: <b>Jarayonda</b>. "
+                   "Admin tekshirganidan so'ng hisobingiz to'ldiriladi yoki VIP yoqiladi.")
+    admins = OWNERS | {int(r["id"]) for r in await fetch("SELECT id FROM admins")}
+    for admin_id in admins:
+        try:
+            caption_text = (f"🧾 <b>Yangi to'lov #{pid}</b>\n"
+                f"Foydalanuvchi: <code>{m.from_user.id}</code>\n"
+                f"Summa: <b>{int(data['pay_amount']):,} so'm</b>\n"
+                f"VIP muddati: {data['pay_months']} oy\nHolat: ⏳ Jarayonda")
+            review_kb = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🧾 To'lovni ko'rib chiqish",
+                                     callback_data=f"payopen:{pid}")]])
+            if ftype == "photo":
+                await bot.send_photo(admin_id, fid, caption=caption_text, reply_markup=review_kb)
+            else:
+                await bot.send_document(admin_id, fid, caption=caption_text, reply_markup=review_kb)
+        except Exception:
+            logging.warning("Payment notification failed for admin %s", admin_id)
+
+
+@r_user.message(PaymentReceipt.receipt)
+async def payment_receipt_invalid(m: Message):
+    await m.answer("Chekni rasm yoki PDF hujjat qilib yuboring.")
 
 
 @r_menu.message(F.text == B_SPONSOR)
@@ -862,6 +955,122 @@ async def sponsor_menu(m: Message, state: FSMContext):
     if not username:
         return await m.answer("🤝 Hozircha homiy belgilanmagan.")
     await m.answer(f"🤝 <b>Homiyimiz:</b> @{e(username)}")
+
+
+async def payments_view():
+    rows = await fetch("SELECT * FROM payments ORDER BY "
+                       "CASE status WHEN 'pending' THEN 0 ELSE 1 END, created DESC LIMIT 40")
+    b = InlineKeyboardBuilder()
+    for row in rows:
+        status = "⏳ Jarayonda" if row["status"] == "pending" else (
+            "✅ Tugallangan" if row["status"] == "completed" else "❌ Rad etilgan")
+        b.row(InlineKeyboardButton(
+            text=f"{status} • #{row['id']} • {row['amount']:,} so'm",
+            callback_data=f"payopen:{row['id']}"))
+    pending = sum(1 for row in rows if row["status"] == "pending")
+    completed = sum(1 for row in rows if row["status"] == "completed")
+    return (f"🧾 <b>To'lovlar</b>\n⏳ Jarayonda: <b>{pending}</b> | "
+            f"✅ Tugallangan: <b>{completed}</b>\n\n" +
+            ("Ro'yxatdan to'lovni tanlang." if rows else "Hozircha to'lovlar yo'q.")), b.as_markup()
+
+
+@r_menu.message(F.text == A_PAYMENTS, IsAdmin())
+async def admin_payments(m: Message, state: FSMContext):
+    await state.clear()
+    txt, kb = await payments_view()
+    await m.answer(txt, reply_markup=kb)
+
+
+@r_admin.callback_query(F.data.startswith("payopen:"))
+async def payment_open(c: CallbackQuery):
+    pid = int(c.data.split(":")[1])
+    row = await one("SELECT * FROM payments WHERE id=?", (pid,))
+    if not row:
+        return await c.answer("To'lov topilmadi.", show_alert=True)
+    if row["receipt_type"] == "photo":
+        await bot.send_photo(c.message.chat.id, row["receipt_file_id"])
+    else:
+        await bot.send_document(c.message.chat.id, row["receipt_file_id"])
+    b = InlineKeyboardBuilder()
+    if row["status"] == "pending":
+        b.button(text="💰 Hisobni to'ldirish", callback_data=f"payapprove:{pid}:wallet")
+        if int(row["months"]) > 0:
+            b.button(text="💎 VIP berish", callback_data=f"payapprove:{pid}:vip")
+        b.button(text="❌ Rad etish", callback_data=f"payreject:{pid}")
+        b.adjust(1)
+    status_label = {"pending": "⏳ Jarayonda", "completed": "✅ Tugallangan",
+                    "rejected": "❌ Rad etilgan"}.get(row["status"], row["status"])
+    await c.answer()
+    await c.message.answer(
+        f"🧾 <b>To'lov #{pid}</b>\nFoydalanuvchi: <code>{row['user_id']}</code>\n"
+        f"Summa: <b>{row['amount']:,} so'm</b>\nVIP tarifi: {row['months']} oy\n"
+        f"Holat: <b>{status_label}</b>\n"
+        + ("Chekni tekshirib, amalni tanlang:" if row["status"] == "pending"
+           else f"Qaror: <b>{e(row['decision'])}</b>"),
+        reply_markup=b.as_markup() if row["status"] == "pending" else None)
+
+
+@r_admin.callback_query(F.data.startswith("payapprove:"))
+async def payment_approve(c: CallbackQuery):
+    _, raw_id, decision = c.data.split(":")
+    pid = int(raw_id)
+    row = await one("SELECT * FROM payments WHERE id=?", (pid,))
+    if not row or row["status"] != "pending":
+        return await c.answer("Bu to'lov allaqachon ko'rib chiqilgan.", show_alert=True)
+    uid, amount = int(row["user_id"]), int(row["amount"])
+    if decision not in ("wallet", "vip") or (decision == "vip" and int(row["months"]) <= 0):
+        return await c.answer("Bu to'lov uchun bunday amal mumkin emas.", show_alert=True)
+    try:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute(
+            "UPDATE payments SET status='completed',decision=?,decided=? "
+            "WHERE id=? AND status='pending'", (decision, time.time(), pid))
+        if cur.rowcount != 1:
+            await db.rollback()
+            return await c.answer("To'lov boshqa admin tomonidan ko'rib chiqilgan.", show_alert=True)
+        if decision == "wallet":
+            await db.execute(
+                "INSERT INTO wallets(user_id,balance) VALUES(?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET balance=balance+excluded.balance",
+                (uid, amount))
+            notice = f"💰 Hisobingiz {amount:,} so'mga to'ldirildi."
+        else:
+            now = time.time()
+            expiry_row = await one("SELECT expires_at FROM vip_members WHERE user_id=?", (uid,))
+            old_expiry = float(expiry_row["expires_at"]) if expiry_row else 0.0
+            expiry = max(now, old_expiry) + int(row["months"]) * 30 * 86400
+            await db.execute(
+                "INSERT INTO vip_members(user_id,expires_at) VALUES(?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET expires_at=excluded.expires_at", (uid, expiry))
+            notice = (f"💎 VIP faollashtirildi: {row['months']} oy. "
+                      f"Amal qilish muddati: {datetime.fromtimestamp(expiry, TZ).strftime('%d.%m.%Y %H:%M')}")
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        logging.exception("Payment approval failed: %s", pid)
+        return await c.answer("To'lovni tasdiqlashda xatolik yuz berdi.", show_alert=True)
+    try:
+        await bot.send_message(uid, "✅ To'lovingiz tasdiqlandi.\n" + notice)
+    except Exception:
+        pass
+    await c.answer("To'lov tasdiqlandi.")
+    await c.message.edit_text(f"✅ To'lov #{pid} tugallandi. Amal: {decision}.")
+
+
+@r_admin.callback_query(F.data.startswith("payreject:"))
+async def payment_reject(c: CallbackQuery):
+    pid = int(c.data.split(":")[1])
+    row = await one("SELECT * FROM payments WHERE id=?", (pid,))
+    if not row or row["status"] != "pending":
+        return await c.answer("Bu to'lov allaqachon ko'rib chiqilgan.", show_alert=True)
+    await run("UPDATE payments SET status='rejected',decision='rejected',decided=? WHERE id=?",
+              (time.time(), pid))
+    try:
+        await bot.send_message(row["user_id"], f"❌ To'lov #{pid} rad etildi. Chekni tekshirib qayta yuboring.")
+    except Exception:
+        pass
+    await c.answer("To'lov rad etildi.")
+    await c.message.edit_text(f"❌ To'lov #{pid} rad etildi.")
 
 
 @r_menu.message(F.text == A_SETTINGS, IsAdmin())
@@ -906,6 +1115,24 @@ async def vip_price_save(m: Message, state: FSMContext):
     await state.clear()
     await m.answer(f"✅ VIP narxi {int(raw):,} so'm qilib belgilandi.",
                    reply_markup=admin_settings_kb())
+
+
+@r_menu.message(F.text == A_CARD, IsAdmin())
+async def card_set_start(m: Message, state: FSMContext):
+    await state.set_state(CardSet.wait)
+    current = await get_setting("payment_card", "")
+    await m.answer("💳 Karta ma'lumotini yuboring (karta raqami va karta egasi).\n"
+                   f"Joriy: {e(current) or 'Kiritilmagan'}", reply_markup=cancel_kb())
+
+
+@r_admin.message(CardSet.wait, F.text)
+async def card_set_save(m: Message, state: FSMContext):
+    value = m.text.strip()
+    if len(value) < 5:
+        return await m.answer("Karta ma'lumoti juda qisqa. Qayta yuboring:")
+    await set_setting("payment_card", value)
+    await state.clear()
+    await m.answer("✅ To'lov kartasi saqlandi.", reply_markup=admin_settings_kb())
 
 
 @r_menu.message(F.text == A_CREDIT, IsAdmin())
@@ -1023,7 +1250,7 @@ async def a_del(m: Message, state: FSMContext):
 
 async def channels_view(kind):
     rows = await fetch("SELECT * FROM channels WHERE kind=?", (kind,))
-    title = "📢 Majburiy kanallar" if kind == "force" else "📣 Post kanallar"
+    title = {"force": "📢 Majburiy kanallar", "post": "📣 Post kanallar", "vip": "💎 VIP majburiy kanallar"}.get(kind, "📢 Kanallar")
     b = InlineKeyboardBuilder()
     for c in rows:
         b.row(InlineKeyboardButton(text=f"❌ {c['title']}", callback_data=f"chdel:{kind}:{c['chat_id']}"))
@@ -1032,10 +1259,23 @@ async def channels_view(kind):
     return txt, b.as_markup()
 
 
+@r_menu.message(F.text == A_CHANNELS, IsAdmin())
+async def admin_channels_menu(m: Message, state: FSMContext):
+    await state.clear()
+    await m.answer("📡 <b>Kanallar</b>", reply_markup=admin_channels_kb())
+
+
+@r_menu.message(F.text == A_TOOLS, IsAdmin())
+async def admin_tools_menu(m: Message, state: FSMContext):
+    await state.clear()
+    await m.answer("🧰 <b>Boshqa sozlamalar</b>", reply_markup=admin_tools_kb())
+
+
 @r_menu.message(F.text.in_({A_FORCE, A_POSTCH}), IsAdmin())
 async def a_channels(m: Message, state: FSMContext):
     await state.clear()
-    t, kb = await channels_view("force" if m.text == A_FORCE else "post")
+    kind = "force" if m.text == A_FORCE else "post"
+    t, kb = await channels_view(kind)
     await m.answer(t, reply_markup=kb)
 
 
@@ -1512,7 +1752,7 @@ async def _save_channel(m: Message, state: FSMContext, chat_id, title, link):
     kind = (await state.get_data())["kind"]
     await run("INSERT OR REPLACE INTO channels VALUES(?,?,?,?)", (chat_id, kind, title, link))
     await state.clear()
-    await m.answer(f"✅ Qo'shildi: {e(title)}", reply_markup=admin_kb())
+    await m.answer(f"✅ Qo'shildi: {e(title)}", reply_markup=admin_channels_kb())
     t, kb = await channels_view(kind)
     await m.answer(t, reply_markup=kb)
 
