@@ -616,6 +616,15 @@ class SubMW(BaseMiddleware):
         chat = getattr(event, "chat", None) or getattr(getattr(event, "message", None), "chat", None)
         if user is None or (chat and chat.type != "private"):
             return await handler(event, data)
+        state = data.get("state")
+        current_state = await state.get_state() if state else None
+        event_text = getattr(event, "text", None)
+        callback_data = event.data if isinstance(event, CallbackQuery) else ""
+        vip_flow = (
+            callback_data.startswith(("vip:", "vipmonths:", "wallet:", "payapprove:", "payreject:", "payopen:"))
+            or callback_data == "vip_check"
+        )
+        vip_state = (current_state or "").startswith("PaymentReceipt:")
         now = time.time()
         await db.execute(
             "INSERT INTO users(id,name,username,joined,last_seen) VALUES(?,?,?,?,?) "
@@ -628,7 +637,9 @@ class SubMW(BaseMiddleware):
         # Amaldagi VIP foydalanuvchilar majburiy kanallarga obuna tekshiruvidan ozod.
         if await vip_expiry(user.id) > time.time():
             return await handler(event, data)
-        if isinstance(event, CallbackQuery) and event.data == "check_sub":
+        if (isinstance(event, CallbackQuery) and event.data == "check_sub"):
+            return await handler(event, data)
+        if vip_flow or vip_state or event_text == B_VIP:
             return await handler(event, data)
         missing = await not_joined(user.id)
         if missing:
@@ -918,6 +929,14 @@ async def buy_vip(c: CallbackQuery, state: FSMContext):
 
 @r_user.callback_query(F.data == "vip_check")
 async def vip_check(c: CallbackQuery, state: FSMContext):
+    missing = await vip_channels_missing(c.from_user.id)
+    if missing:
+        kb = vip_channels_kb(missing)
+        await c.answer("Hali VIP kanallarga obuna bo'lmagansiz!", show_alert=True)
+        await c.message.answer(
+            "❗️ VIP tarifini olish uchun quyidagi kanallarga obuna bo'ling:",
+            reply_markup=kb)
+        return
     await c.answer("Obuna tasdiqlandi!")
     await c.message.answer("💎 VIP tarifini tanlang:", reply_markup=vip_tariffs_kb())
 
